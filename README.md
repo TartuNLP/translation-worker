@@ -179,3 +179,4 @@ at startup, for the model weights and the KV cache. The bf16 8B model needs a GP
 
 All sentences of a request are translated in one batch. `max_num_seqs` limits the number of sentences that are
 processed in parallel, and `max_model_len` the length of a prompt and its translation.
+
