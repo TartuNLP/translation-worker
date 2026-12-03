@@ -48,7 +48,12 @@ def text_vocab_size(src: Path, text_config: dict) -> int:
 
 
 def export_weights(src: Path, out: Path, vocab_size: int):
-    weight_map = json.loads((src / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
+    index_file = src / "model.safetensors.index.json"
+    if index_file.exists():
+        weight_map = json.loads(index_file.read_text(encoding="utf-8"))["weight_map"]
+    else:  # a single-file checkpoint
+        with safe_open(src / "model.safetensors", framework="pt") as f:
+            weight_map = {name: "model.safetensors" for name in f.keys()}
     names = sorted(name for name in weight_map if name.startswith(TEXT_PREFIX) or name == "lm_head.weight")
 
     shards, current, current_bytes = [], {}, 0
