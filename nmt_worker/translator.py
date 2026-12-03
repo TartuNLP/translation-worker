@@ -13,6 +13,7 @@ from .schemas import Response, Request, Reference
 from .tag_utils import preprocess_tags, postprocess_tags
 from .normalization import normalize
 from .prompts import PromptParts, build_prompt, prepare_references, prompt_text, reference_example
+from .script_check import cyrillic_output
 from .tokenization import sentence_tokenize, chunk_by_tokens
 
 logger = logging.getLogger(__name__)
@@ -339,6 +340,14 @@ class Translator:
             translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references)
         else:
             translated = self.translate(to_translate, src_lang, tgt_lang, references)
+
+        if request.tgt.split('_')[0] in self.model_config.latin_script_targets:
+            wrong = [(source, output) for source, output in zip(to_translate, translated) if cyrillic_output(output)]
+            if wrong:
+                for source, output in wrong:
+                    logger.warning(f"Cyrillic output for Latin-script target {request.src}-{request.tgt}, failing "
+                                   f"the request: {source!r} -> {output!r}")
+                return Response(status_code=500, status="Internal translation error")
         translated = iter(translated)
 
         translations = []

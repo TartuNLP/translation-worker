@@ -6,6 +6,7 @@ import unittest
 from nmt_worker import Translator, read_model_config
 from nmt_worker.prompts import build_prompt, prepare_references, prompt_text
 from nmt_worker.schemas import Response, Request, Reference
+from nmt_worker.script_check import cyrillic_output
 
 REFERENCES = [Reference(source="Keegi ei tea, kus ma olen.", target="Niemand weiß, wo ich bin."),
               Reference(source="- Muidugi mitte, ma olen pime.", target="- Nein, ich bin blind."),
@@ -31,6 +32,26 @@ class Prompts(unittest.TestCase):
             "Estonian: - Muidugi mitte, ma olen pime. German: - Nein, ich bin blind. -Example 3 Estonian: Me ei pea "
             "sellised olema. German: Wir müssen nie so sein. Now translate Estonian text:\n\n"
             "Ma ei muretse, kus ma olen või kuidas ma sinna sattusin.<|user_end|>", prompt)
+
+
+class ScriptCheck(unittest.TestCase):
+    """
+    Check the Cyrillic output check for Latin-script targets. Does not load the model.
+    """
+    def test_cyrillic(self):
+        self.assertTrue(cyrillic_output("В центре города протекает река Эмайыги, через которую перекинут Каарский мост."))
+        self.assertTrue(cyrillic_output("Kaarsild — Каарский мост через реку Эмайыги."))  # mostly Cyrillic
+
+    def test_latin(self):
+        self.assertFalse(cyrillic_output("The Emajõgi river flows through the city centre."))
+        self.assertFalse(cyrillic_output("Tolstoi kirjutas romaani „Война и мир“ aastatel 1863–1869."))
+        self.assertFalse(cyrillic_output("2024–2025: 15 %"))
+        self.assertFalse(cyrillic_output(""))
+
+    def test_config(self):
+        config = read_model_config(os.environ.get('MODEL_CONFIG', 'config/config.yaml'))
+        self.assertIn('eng', config.latin_script_targets)
+        self.assertNotIn('rus', config.latin_script_targets)
 
 
 class Apertus(unittest.TestCase):
@@ -101,6 +122,19 @@ class Apertus(unittest.TestCase):
                           use_references=True)
         response = self.translator.process_request(request)
         self.assertTrue(response.result.strip())
+
+    def test_cyrillic_output(self):
+        """
+        Check that a request into a Latin-script language fails if a sentence is translated into Russian. The sentence
+        is translated into Russian by the SuurTõlk checkpoint-11050 model only; with another model this test may fail.
+        """
+        request = Request(text=["Tere!", "Linna keskel on Emajõgi, selle üle viib Kaarsild."],
+                          src="est",
+                          tgt="eng")
+        response = self.translator.process_request(request)
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.status, "Internal translation error")
+        self.assertIsNone(response.result)
 
 
 if __name__ == '__main__':

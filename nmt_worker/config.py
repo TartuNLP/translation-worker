@@ -64,6 +64,9 @@ class ModelConfig(BaseModel):
     loop_min_span: int = 16    # ...spanning at least this many tokens
     loop_max_run: int = 8      # a single token is a loop at this many in a row
     max_new_tokens: int = 1024
+    # Target languages written in Latin script: a request into one of them fails (status 500) if any translated
+    # sentence is in Cyrillic script. A code also covers its variants, e.g. izh covers izh_soikkola.
+    latin_script_targets: List[str] = []
     # vLLM engine
     max_model_len: int = 4096
     gpu_memory_utilization: float = 0.85
