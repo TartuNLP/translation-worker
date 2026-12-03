@@ -169,7 +169,7 @@ class Translator:
         return worst_finished >= max(score(seq) for seq in instance.beams)
 
     def _beam_search(self, prompts: List[List[int]], max_tokens: List[int],
-                     source_repetition: List[Tuple[int, bool]]) -> List[List[int]]:
+                     source_repetition: List[Tuple[int, bool]], latin_script: bool = False) -> List[List[int]]:
         """
         Beam search with vLLM's own search step, but each segment stops as soon as its result is decided, and at its
         own token limit. vLLM's LLM.beam_search runs every beam of the batch to the one max_tokens (live beams never run
@@ -212,18 +212,27 @@ class Translator:
         if loops:
             logger.info(f"Loop guard removed {loops} looping beams in "
                         f"{sum(bool(f) for f in fallbacks)}/{len(instances)} segments")
-        return [self._best_beam(instance, len(ids), sort_key, fallback)
+        return [self._best_beam(instance, len(ids), sort_key, fallback, latin_script)
                 for instance, ids, fallback in zip(instances, prompts, fallbacks)]
 
-    def _best_beam(self, instance: BeamSearchInstance, prompt_length: int, score, fallback: dict) -> List[int]:
+    def _best_beam(self, instance: BeamSearchInstance, prompt_length: int, score, fallback: dict,
+                   latin_script: bool = False) -> List[int]:
         """
         The best of the beam_size best finished beams, by model score or by MBR (see _mbr); if none finished, the best
         beam cut off by the token limit; if the loop guard removed every beam, the best looping one cut after its loop.
+        With latin_script (a Latin-script target language), the finished beams in Cyrillic script are left out first,
+        unless all of them are (then process_request fails the request).
         """
         finished = [seq for seq in instance.completed
                     if len(seq.tokens) > prompt_length and seq.tokens[-1] in self.stop_token_ids]
         if finished:
             nbest = sorted(finished, key=score, reverse=True)[:self.model_config.beam_size]
+            if latin_script:
+                latin = [seq for seq in nbest if not cyrillic_output(
+                    self.tokenizer.decode(seq.tokens[prompt_length:], skip_special_tokens=True))]
+                if latin and len(latin) < len(nbest):
+                    logger.info(f"Left out {len(nbest) - len(latin)} of {len(nbest)} finished beams in Cyrillic script")
+                    nbest = latin
             if self.model_config.selection == 'mbr' and len(nbest) > 1:
                 return self._mbr([seq.tokens[prompt_length:] for seq in nbest])
             return nbest[0].tokens[prompt_length:]
@@ -245,10 +254,10 @@ class Translator:
         return nbest[max(range(len(nbest)), key=lambda i: (utility[i], -i))]
 
     def translate(self, texts: List[str], src_lang: str, tgt_lang: str,
-                  references: Optional[List[Reference]] = None) -> List[str]:
+                  references: Optional[List[Reference]] = None, latin_script: bool = False) -> List[str]:
         """
         Translate a list of segments, the prompts are tokenized the same way as in training. The references, if any,
-        are included in the prompt of every segment.
+        are included in the prompt of every segment. With latin_script, beam search prefers non-Cyrillic beams.
         """
         example_lengths = self._example_lengths(references, src_lang, tgt_lang)
         prompts, max_tokens, source_repetition = [], [], []
@@ -261,7 +270,7 @@ class Translator:
                 source_repetition.append(self._source_repetition(text, text_ids))
 
         if self.model_config.beam_size > 1:
-            generated = self._beam_search(prompts, max_tokens, source_repetition)
+            generated = self._beam_search(prompts, max_tokens, source_repetition, latin_script)
         else:
             outputs = self.model.generate(
                 [TokensPrompt(prompt_token_ids=ids) for ids in prompts],
@@ -273,7 +282,7 @@ class Translator:
         return [self.tokenizer.decode(ids, skip_special_tokens=True).strip() for ids in generated]
 
     def translate_chunks(self, sentences: List[str], src_lang: str, tgt_lang: str,
-                         references: Optional[List[Reference]] = None) -> List[str]:
+                         references: Optional[List[Reference]] = None, latin_script: bool = False) -> List[str]:
         """
         Translate consecutive sentences together, one sentence per line, to give the model more context.
         If the output line count does not match, the missing lines are left empty.
@@ -284,7 +293,7 @@ class Translator:
                                  max_tokens=self.model_config.max_input_tokens,
                                  prompt_overhead=prompt_overhead)
         chunks = [chunk_sentences for chunk_sentences, _ in chunks]
-        outputs = self.translate(['\n'.join(chunk) for chunk in chunks], src_lang, tgt_lang, references)
+        outputs = self.translate(['\n'.join(chunk) for chunk in chunks], src_lang, tgt_lang, references, latin_script)
 
         translations = []
         for chunk, output in zip(chunks, outputs):
@@ -334,14 +343,15 @@ class Translator:
             segmented.append((normalized, delimiters, tags))
 
         to_translate = [sentence for normalized, _, _ in segmented for sentence in normalized if sentence.strip()]
+        latin_script = request.tgt.split('_')[0] in self.model_config.latin_script_targets
         if not to_translate:
             translated = []
         elif self.model_config.translation_unit == 'chunk':
-            translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references)
+            translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references, latin_script)
         else:
-            translated = self.translate(to_translate, src_lang, tgt_lang, references)
+            translated = self.translate(to_translate, src_lang, tgt_lang, references, latin_script)
 
-        if request.tgt.split('_')[0] in self.model_config.latin_script_targets:
+        if latin_script:
             wrong = [(source, output) for source, output in zip(to_translate, translated) if cyrillic_output(output)]
             if wrong:
                 for source, output in wrong:

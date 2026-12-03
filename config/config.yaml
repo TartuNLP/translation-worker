@@ -42,8 +42,9 @@ model:
   # Upper limit of generated tokens per segment, the effective limit is 3x the input length + 32
   max_new_tokens: 1024
 
-  # Latin-script target languages: if any sentence of a request into one of them is translated into Cyrillic script
-  # (e.g. Russian instead of English), the whole request fails with status 500 "Internal translation error".
+  # Latin-script target languages: with beam search, finished beams in Cyrillic script (e.g. Russian instead of
+  # English) are left out before the selection (MBR); if a sentence is still translated into Cyrillic script, because
+  # all beams were, the whole request fails with status 500 "Internal translation error".
   # A code also covers its variants (izh: izh_alamaluuga, izh_soikkola). Leave empty to turn the check off.
   latin_script_targets: [est, eng, fin, ger, hun, lit, lav, nor, krl, lud, olo, vep, liv, vro, sma, sme, smn, sms, smj,
                          sje, sju, vot, izh]

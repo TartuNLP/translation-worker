@@ -136,6 +136,16 @@ class Apertus(unittest.TestCase):
         self.assertEqual(response.status, "Internal translation error")
         self.assertIsNone(response.result)
 
+    def test_cyrillic_beams_left_out(self):
+        """
+        Check that Cyrillic beams are left out before MBR for a Latin-script target. With the SuurTõlk checkpoint-11050
+        model, MBR picks a Russian beam of this sentence (two near-identical Russian beams outvote the English ones).
+        """
+        request = Request(text="Aitäh, see on koik!", src="est", tgt="eng")
+        response = self.translator.process_request(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(cyrillic_output(response.result))
+
 
 if __name__ == '__main__':
     logging.config.fileConfig('config/logging.debug.ini')
