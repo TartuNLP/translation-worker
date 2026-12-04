@@ -5,6 +5,12 @@ runs Apertus 1.5 based models with [vLLM](https://github.com/vllm-project/vllm) 
 can be run locally to translate plain text files or as worker that process requests from RabbitMQ. The workers are compatible with
 our [translation API](https://github.com/TartuNLP/translation-api).
 
+Other models are served by earlier versions of the worker on separate branches:
+- [`fairseq`](https://github.com/TartuNLP/translation-worker/tree/fairseq): FairSeq-based modular NMT models
+  (`v2.x` images, e.g. the Luisa models)
+- [`smugri4`](https://github.com/TartuNLP/translation-worker/tree/smugri4): the CTranslate2-based
+  [SMUGRI4 MT](https://huggingface.co/tartuNLP/smugri4-mt) model (`*-smugri` images)
+
 The project is developed by the [NLP research group](https://tartunlp.ai) at the [University of Tartu](https://ut.ee).
 Neural machine translation can also be tested in our [web demo](https://translate.ut.ee/).
 

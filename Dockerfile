@@ -10,9 +10,11 @@ RUN pip install --no-cache-dir -r requirements.txt && \
     rm requirements.txt && \
     python3 -c "import nltk; nltk.download('punkt_tab', download_dir='$NLTK_DATA')"
 
-RUN useradd --create-home app && \
+# uid 1000 is taken by the base image's 'ubuntu' user
+RUN useradd --create-home --uid 1001 app && \
     chown -R app:app /app
-USER app
+# Numeric so that Kubernetes runAsNonRoot can verify it
+USER 1001
 
 COPY --chown=app:app . .
 
