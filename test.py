@@ -22,7 +22,7 @@ class Prompts(unittest.TestCase):
 
     def test_prompt(self):
         prompt = prompt_text(build_prompt(self.config, "Ma ei muretse.", "Estonian", "German"))
-        self.assertIn("<|user_start|>Translate from Estonian to German\n\nMa ei muretse.<|user_end|>", prompt)
+        self.assertIn("<|user_start|>Translate from Estonian to German: Ma ei muretse.<|user_end|>", prompt)
 
     def test_reference_prompt(self):
         prompt = prompt_text(build_prompt(self.config, "Ma ei muretse, kus ma olen või kuidas ma sinna sattusin.",

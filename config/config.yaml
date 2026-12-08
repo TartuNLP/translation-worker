@@ -9,7 +9,7 @@ model:
   # the BOS token <s>, as the Apertus chat template does. The SuurTõlk system prompt is from the `apertuss` format
   # of https://github.com/TartuNLP/kuidastaltsutadalaamat (promptops.py). The user turns of prompt_template and
   # reference_prompt_template are the translation prompts from the model's trainer.
-  prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate from {src_lang} to {tgt_lang}\n\n{text}<|user_end|><|assistant_start|>"
+  prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate from {src_lang} to {tgt_lang}: {text}<|user_end|><|assistant_start|>"
 
   # Prompt for requests with reference translations: {examples} is filled with reference_example_template for each
   # reference, numbered from 1. The references are included in the prompt of every segment, as many as fit into
