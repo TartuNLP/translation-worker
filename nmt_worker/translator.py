@@ -12,7 +12,8 @@ from .config import ModelConfig
 from .schemas import Response, Request, Reference
 from .tag_utils import preprocess_tags, postprocess_tags
 from .normalization import normalize
-from .prompts import PromptParts, build_prompt, prepare_references, prompt_text, reference_example
+from .prompts import (PromptParts, build_incremental_prompt, build_prompt, prepare_references, prompt_text,
+                      reference_example)
 from .script_check import cyrillic_output
 from .tokenization import sentence_tokenize, chunk_by_tokens
 
@@ -34,6 +35,10 @@ class Translator:
         )
         # strings of special tokens (e.g. <|assistant_end|>) that must not be recognized in user text
         self.special_tokens = [token.content for token in self.tokenizer.added_tokens_decoder.values() if token.special]
+        if model_config.incremental_prompt_template is not None:
+            for marker in (model_config.incremental_partial_marker, model_config.incremental_final_marker):
+                if marker not in self.special_tokens:
+                    raise ValueError(f"The incremental marker {marker!r} is not a special token of the tokenizer")
         # beam search stops at these tokens (tokenizer EOS + generation config EOS, as in vLLM)
         eos = self.model.llm_engine.input_processor.generation_config_fields.get("eos_token_id")
         self.stop_token_ids = {self.tokenizer.eos_token_id, *(eos if isinstance(eos, list) else [eos] if eos else [])}
@@ -254,18 +259,25 @@ class Translator:
         return nbest[max(range(len(nbest)), key=lambda i: (utility[i], -i))]
 
     def translate(self, texts: List[str], src_lang: str, tgt_lang: str,
-                  references: Optional[List[Reference]] = None, latin_script: bool = False) -> List[str]:
+                  references: Optional[List[Reference]] = None, latin_script: bool = False,
+                  finals: Optional[List[bool]] = None) -> List[str]:
         """
         Translate a list of segments, the prompts are tokenized the same way as in training. The references, if any,
         are included in the prompt of every segment. With latin_script, beam search prefers non-Cyrillic beams.
+        With finals, the segments are translated incrementally (incremental_prompt_template, without references):
+        finals[i] tells whether segment i is complete or still unfinished.
         """
         example_lengths = self._example_lengths(references, src_lang, tgt_lang)
         prompts, max_tokens, source_repetition = [], [], []
-        for text in texts:
+        for i, text in enumerate(texts):
             text_ids = self.tokenizer(text, add_special_tokens=False)["input_ids"]
             max_tokens.append(self._max_tokens(text_ids))
-            prompts.append(self._fit_prompt(text.strip(), src_lang, tgt_lang, references, example_lengths,
-                                            max_tokens[-1]))
+            if finals is not None:
+                prompts.append(self._encode_prompt(build_incremental_prompt(self.model_config, text.strip(), src_lang,
+                                                                            tgt_lang, finals[i])))
+            else:
+                prompts.append(self._fit_prompt(text.strip(), src_lang, tgt_lang, references, example_lengths,
+                                                max_tokens[-1]))
             if self.model_config.loop_guard:
                 source_repetition.append(self._source_repetition(text, text_ids))
 
@@ -318,6 +330,15 @@ class Translator:
             return None
         return references
 
+    def _incremental(self, request: Request) -> bool:
+        """Whether to translate the request incrementally."""
+        if not request.incremental:
+            return False
+        if self.model_config.incremental_prompt_template is None:
+            logger.warning("No incremental_prompt_template is configured, translating the text as complete")
+            return False
+        return True
+
     def process_request(self, request: Request) -> Response:
         logger.info(f"Request received: {{"
                     f"application: {request.application}, "
@@ -326,18 +347,24 @@ class Translator:
                     f"tgt: {request.tgt}, "
                     f"domain: {request.domain}, "
                     f"use references: {request.use_references}, "
-                    f"references: {len(request.references or [])}}}")
+                    f"references: {len(request.references or [])}, "
+                    f"incremental: {request.incremental}, "
+                    f"final: {request.final}}}")
 
         src_lang = self.model_config.language_codes[request.src]
         tgt_lang = self.model_config.language_codes[request.tgt]
+        incremental = self._incremental(request)
         references = self._references(request)
+        if incremental and references:
+            logger.warning("References are not supported in incremental translation, translating without them")
+            references = None
         inputs = [request.text] if isinstance(request.text, str) else request.text
 
         # all sentences of all inputs are translated in one call, vLLM batches them internally
         segmented = []
         for text in inputs:
             logger.debug(f"Input: {text}")
-            sentences, delimiters = sentence_tokenize(text)
+            sentences, delimiters = sentence_tokenize(text, detect_headers=not incremental)
             detagged, tags = preprocess_tags(sentences, request.input_type)
             normalized = [normalize(sentence) for sentence in detagged]
             segmented.append((normalized, delimiters, tags))
@@ -346,6 +373,14 @@ class Translator:
         latin_script = request.tgt.split('_')[0] in self.model_config.latin_script_targets
         if not to_translate:
             translated = []
+        elif incremental:
+            # each input is the text so far of its own stream: its sentences are complete, except for the last one
+            # unless the request is final; sentence by sentence whatever translation_unit says, as in training
+            finals = []
+            for normalized, _, _ in segmented:
+                count = sum(1 for sentence in normalized if sentence.strip())
+                finals += [True] * (count - 1) + [bool(request.final)] if count else []
+            translated = self.translate(to_translate, src_lang, tgt_lang, None, latin_script, finals)
         elif self.model_config.translation_unit == 'chunk':
             translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references, latin_script)
         else:

@@ -4,7 +4,7 @@ import os
 import unittest
 
 from nmt_worker import Translator, read_model_config
-from nmt_worker.prompts import build_prompt, prepare_references, prompt_text
+from nmt_worker.prompts import build_incremental_prompt, build_prompt, prepare_references, prompt_text
 from nmt_worker.schemas import Response, Request, Reference
 from nmt_worker.script_check import cyrillic_output
 
@@ -32,6 +32,14 @@ class Prompts(unittest.TestCase):
             "Estonian: - Muidugi mitte, ma olen pime. German: - Nein, ich bin blind. -Example 3 Estonian: Me ei pea "
             "sellised olema. German: Wir müssen nie so sein. Now translate Estonian text:\n\n"
             "Ma ei muretse, kus ma olen või kuidas ma sinna sattusin.<|user_end|>", prompt)
+
+    def test_incremental_prompt(self):
+        prompt = prompt_text(build_incremental_prompt(self.config, "(2) Vabadusristi", "Estonian", "English", False))
+        self.assertIn("<|user_start|>Translate incrementally from Estonian to English using simplified alignment. "
+                      "<SPECIAL_177> Estonian: (2) Vabadusristi<|user_end|><|assistant_start|>", prompt)
+        prompt = prompt_text(build_incremental_prompt(self.config, "(2) Vabadusristi aumärgil on kolm liiki:",
+                                                      "Estonian", "English", True))
+        self.assertIn("<SPECIAL_179> Estonian: (2) Vabadusristi aumärgil on kolm liiki:<|user_end|>", prompt)
 
 
 class ScriptCheck(unittest.TestCase):
@@ -122,6 +130,18 @@ class Apertus(unittest.TestCase):
                           use_references=True)
         response = self.translator.process_request(request)
         self.assertTrue(response.result.strip())
+
+    def test_incremental(self):
+        """
+        Check that an incremental request is translated sentence by sentence, without the model's marker tokens.
+        """
+        for final in [False, True]:
+            request = Request(text="Ma jõudsin koju. Kass oli juba", src="est", tgt="eng", incremental=True,
+                              final=final)
+            response = self.translator.process_request(request)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("SPECIAL", response.result)
+            self.assertIn(". ", response.result)  # the complete first sentence keeps its period
 
     def test_cyrillic_output(self):
         """

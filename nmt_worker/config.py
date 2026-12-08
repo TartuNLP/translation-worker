@@ -48,6 +48,13 @@ class ModelConfig(BaseModel):
     reference_prompt_template: Optional[str] = None
     # One reference example, with {number} (1, 2, ...), {src_lang}, {tgt_lang}, {source} and {target} placeholders
     reference_example_template: Optional[str] = None
+    # Prompt for incremental translation (requests with incremental: true), with {src_lang}, {tgt_lang}, {marker} and
+    # {text} placeholders. {marker} is incremental_partial_marker for an unfinished sentence and
+    # incremental_final_marker for a complete one; both must be special tokens of the tokenizer. Without these three,
+    # incremental requests are translated with prompt_template.
+    incremental_prompt_template: Optional[str] = None
+    incremental_partial_marker: Optional[str] = None
+    incremental_final_marker: Optional[str] = None
     # 'sentence' or 'chunk' (consecutive sentences up to max_input_tokens, one sentence per line)
     translation_unit: Literal['sentence', 'chunk'] = 'sentence'
     max_input_tokens: int = 1500
@@ -90,6 +97,15 @@ class ModelConfig(BaseModel):
                 ('reference_example_template', self.reference_example_template, {'number', 'src_lang', 'tgt_lang'},
                  {'source', 'target'}),
             ]
+        incremental = (self.incremental_prompt_template, self.incremental_partial_marker, self.incremental_final_marker)
+        if any(value is None for value in incremental) and any(value is not None for value in incremental):
+            raise ValueError("incremental_prompt_template, incremental_partial_marker and incremental_final_marker must "
+                             "be set together")
+        if self.incremental_prompt_template is not None:
+            if self.incremental_partial_marker == self.incremental_final_marker:
+                raise ValueError("incremental_partial_marker and incremental_final_marker must differ")
+            templates.append(('incremental_prompt_template', self.incremental_prompt_template,
+                              {'src_lang', 'tgt_lang'}, {'marker', 'text'}))
         for name, template, optional, required in templates:
             placeholders = _placeholders(template)
             if not required <= placeholders or not placeholders <= optional | required:

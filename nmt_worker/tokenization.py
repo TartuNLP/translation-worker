@@ -59,9 +59,11 @@ def chunk_by_tokens(
     return chunks
 
 
-def sentence_tokenize(text: str) -> tuple[List, List]:
+def sentence_tokenize(text: str, detect_headers: bool = True) -> tuple[List, List]:
     """
     Split text for sentence-by-sentence translation model.
+    With detect_headers, a short line without a sentence ending is kept whole as a header or title. Incremental
+    translation turns this off: there the last line is usually unfinished, and its complete sentences are split off.
     """
     if not text.strip():
         return [''], ['']
@@ -81,7 +83,7 @@ def sentence_tokenize(text: str) -> tuple[List, List]:
             continue
             
         # Check if this line looks like a standalone header/title
-        is_standalone = (
+        is_standalone = detect_headers and (
             len(line) < 100 and  # Relatively short
             not line.endswith(('.', '!', '?', '"', "'", ':', ';')) and # No typical sentence ending
             not line.startswith('"') and  # Not a quote continuation

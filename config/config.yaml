@@ -20,6 +20,17 @@ model:
   reference_prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate from {src_lang} to {tgt_lang}, using provided relevant reference examples. Reference examples:{examples} Now translate {src_lang} text:\n\n{text}<|user_end|><|assistant_start|>"
   reference_example_template: " -Example {number} {src_lang}: {source} {tgt_lang}: {target}"
 
+  # Prompt for incremental (simultaneous) translation of a growing text, e.g. live speech: a request with
+  # incremental: true carries the text so far and gets its translation so far, which a later request may revise.
+  # {marker} is incremental_final_marker for complete sentences and incremental_partial_marker for the last sentence
+  # while it is unfinished (final: false). The model ends its answer with a marker of its own (<SPECIAL_181> or
+  # <SPECIAL_183>), which only mirrors the input marker and is dropped. Worked out from the trainer's examples
+  # ("Translate incrementally from Estonian to English using simplified alignment." / "<SPECIAL_177> Estonian: ...");
+  # the trainer gave the instruction and the input separately, so the space joining them is a guess (probes disagree).
+  incremental_prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate incrementally from {src_lang} to {tgt_lang} using simplified alignment. {marker} {src_lang}: {text}<|user_end|><|assistant_start|>"
+  incremental_partial_marker: "<SPECIAL_177>"
+  incremental_final_marker: "<SPECIAL_179>"
+
   # 'sentence': translate each sentence separately (in one batch);
   # 'chunk': translate up to max_input_tokens of consecutive sentences at once, one sentence per line
   translation_unit: sentence

@@ -38,6 +38,9 @@ class Request(BaseModel):
     input_type: Optional[InputType] = None
     references: Optional[List[Reference]] = None
     use_references: Optional[bool] = None
+    # incremental translation: the text is a stream's text so far, and its last sentence is unfinished unless final
+    incremental: Optional[bool] = None
+    final: Optional[bool] = None
 
     def __init__(self, **data: Any):
         super(Request, self).__init__(**data)
