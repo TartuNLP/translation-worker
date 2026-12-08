@@ -48,6 +48,11 @@ model:
   # Drop beams that fall into a repetition loop (a block of tokens repeated back-to-back), so that the search continues
   # with the others; loops otherwise run to the token limit. Thresholds: see nmt_worker/config.py
   loop_guard: true
+  # Drop finished beams that only copy the source (same letters and digits, for sources of 3+ words), so that the
+  # search continues with real translations; a copy can outscore them, as every copied token after the first is
+  # near-certain (seen with unfinished incremental input). Not for translations into the source language. If every
+  # finished beam is a copy, the copy is returned.
+  copy_guard: true
 
 
   # Upper limit of generated tokens per segment, the effective limit is 3x the input length + 32

@@ -14,6 +14,7 @@ from .tag_utils import preprocess_tags, postprocess_tags
 from .normalization import normalize
 from .prompts import (PromptParts, build_incremental_prompt, build_prompt, prepare_references, prompt_text,
                       reference_example)
+from .copy_check import source_copy
 from .script_check import cyrillic_output
 from .tokenization import sentence_tokenize, chunk_by_tokens
 
@@ -159,6 +160,26 @@ class Translator:
         instance.completed = instance.completed[:seen] + [seq for seq in instance.completed[seen:] if keep(seq, True)]
         return removed
 
+    def _prune_copies(self, instance: BeamSearchInstance, prompt_length: int, seen: int, score, fallback: dict,
+                      source: str) -> int:
+        """
+        Remove the newly finished beams (from index `seen` on) that only copy the source (see source_copy), so that
+        the search continues until beam_size translations have finished. The best copy is kept in `fallback`, for a
+        source that reads the same in both languages. Returns the number of removed beams.
+        """
+        removed = 0
+        def keep(seq):
+            nonlocal removed
+            generated = seq.tokens[prompt_length:]
+            if not source_copy(self.tokenizer.decode(generated, skip_special_tokens=True), source):
+                return True
+            removed += 1
+            if "score" not in fallback or score(seq) > fallback["score"]:
+                fallback.update(score=score(seq), tokens=generated)
+            return False
+        instance.completed = instance.completed[:seen] + [seq for seq in instance.completed[seen:] if keep(seq)]
+        return removed
+
     def _decided(self, instance: BeamSearchInstance, score) -> bool:
         """
         Stop when there are beam_size finished translations and the worst of them scores at least as well as the
@@ -174,12 +195,15 @@ class Translator:
         return worst_finished >= max(score(seq) for seq in instance.beams)
 
     def _beam_search(self, prompts: List[List[int]], max_tokens: List[int],
-                     source_repetition: List[Tuple[int, bool]], latin_script: bool = False) -> List[List[int]]:
+                     source_repetition: List[Tuple[int, bool]], latin_script: bool = False,
+                     sources: Optional[List[str]] = None) -> List[List[int]]:
         """
         Beam search with vLLM's own search step, but each segment stops as soon as its result is decided, and at its
         own token limit. vLLM's LLM.beam_search runs every beam of the batch to the one max_tokens (live beams never run
         out, so it does not stop early), which made beam search >250x slower than greedy decoding.
         With loop_guard, beams that fall into a repetition loop are dropped after each step (see _find_loop).
+        With sources (the segments' source texts, given with copy_guard), finished beams that only copy their source
+        are dropped after each step (see _prune_copies).
         """
         beam_width = self.model_config.beam_size
         # 2 * beam_width candidates per step, as in vLLM's LLM.beam_search
@@ -192,7 +216,8 @@ class Translator:
         instances = [BeamSearchInstance(engine_input) for engine_input in engine_inputs]
 
         fallbacks = [{} for _ in instances]  # the best looping beam of each segment, cut after the loop's first copy
-        loops = 0
+        copy_fallbacks = [{} for _ in instances]  # the best finished copy of the source of each segment
+        loops = copies = 0
         active = list(range(len(instances)))
         for step in itertools.count():
             active = [i for i in active if step < max_tokens[i] and not self._decided(instances[i], sort_key)]
@@ -214,17 +239,25 @@ class Translator:
                 loops += sum(self._prune_loops(instances[i], len(prompts[i]), n, sort_key, fallbacks[i],
                                                source_repetition[i])
                              for i, n in zip(active, seen))
+            if sources is not None:
+                copies += sum(self._prune_copies(instances[i], len(prompts[i]), n, sort_key, copy_fallbacks[i],
+                                                 sources[i])
+                              for i, n in zip(active, seen))
         if loops:
             logger.info(f"Loop guard removed {loops} looping beams in "
                         f"{sum(bool(f) for f in fallbacks)}/{len(instances)} segments")
-        return [self._best_beam(instance, len(ids), sort_key, fallback, latin_script)
-                for instance, ids, fallback in zip(instances, prompts, fallbacks)]
+        if copies:
+            logger.info(f"Copy guard removed {copies} finished beams that copy the source in "
+                        f"{sum(bool(f) for f in copy_fallbacks)}/{len(instances)} segments")
+        return [self._best_beam(instance, len(ids), sort_key, fallback, latin_script, copy_fallback)
+                for instance, ids, fallback, copy_fallback in zip(instances, prompts, fallbacks, copy_fallbacks)]
 
     def _best_beam(self, instance: BeamSearchInstance, prompt_length: int, score, fallback: dict,
-                   latin_script: bool = False) -> List[int]:
+                   latin_script: bool = False, copy_fallback: Optional[dict] = None) -> List[int]:
         """
         The best of the beam_size best finished beams, by model score or by MBR (see _mbr); if none finished, the best
-        beam cut off by the token limit; if the loop guard removed every beam, the best looping one cut after its loop.
+        copy of the source that the copy guard removed, else the best beam cut off by the token limit; if the loop guard
+        removed every beam, the best looping one cut after its loop.
         With latin_script (a Latin-script target language), the finished beams in Cyrillic script are left out first,
         unless all of them are (then process_request fails the request).
         """
@@ -241,6 +274,8 @@ class Translator:
             if self.model_config.selection == 'mbr' and len(nbest) > 1:
                 return self._mbr([seq.tokens[prompt_length:] for seq in nbest])
             return nbest[0].tokens[prompt_length:]
+        if copy_fallback:
+            return copy_fallback["tokens"]
         if instance.beams:
             return max(instance.beams, key=score).tokens[prompt_length:]
         return fallback.get("tokens", [])
@@ -260,12 +295,13 @@ class Translator:
 
     def translate(self, texts: List[str], src_lang: str, tgt_lang: str,
                   references: Optional[List[Reference]] = None, latin_script: bool = False,
-                  finals: Optional[List[bool]] = None) -> List[str]:
+                  finals: Optional[List[bool]] = None, avoid_copies: bool = False) -> List[str]:
         """
         Translate a list of segments, the prompts are tokenized the same way as in training. The references, if any,
         are included in the prompt of every segment. With latin_script, beam search prefers non-Cyrillic beams.
         With finals, the segments are translated incrementally (incremental_prompt_template, without references):
-        finals[i] tells whether segment i is complete or still unfinished.
+        finals[i] tells whether segment i is complete or still unfinished. With avoid_copies, beam search drops
+        finished beams that only copy their segment (see _prune_copies).
         """
         example_lengths = self._example_lengths(references, src_lang, tgt_lang)
         prompts, max_tokens, source_repetition = [], [], []
@@ -282,7 +318,8 @@ class Translator:
                 source_repetition.append(self._source_repetition(text, text_ids))
 
         if self.model_config.beam_size > 1:
-            generated = self._beam_search(prompts, max_tokens, source_repetition, latin_script)
+            generated = self._beam_search(prompts, max_tokens, source_repetition, latin_script,
+                                          [text.strip() for text in texts] if avoid_copies else None)
         else:
             outputs = self.model.generate(
                 [TokensPrompt(prompt_token_ids=ids) for ids in prompts],
@@ -294,7 +331,8 @@ class Translator:
         return [self.tokenizer.decode(ids, skip_special_tokens=True).strip() for ids in generated]
 
     def translate_chunks(self, sentences: List[str], src_lang: str, tgt_lang: str,
-                         references: Optional[List[Reference]] = None, latin_script: bool = False) -> List[str]:
+                         references: Optional[List[Reference]] = None, latin_script: bool = False,
+                         avoid_copies: bool = False) -> List[str]:
         """
         Translate consecutive sentences together, one sentence per line, to give the model more context.
         If the output line count does not match, the missing lines are left empty.
@@ -305,7 +343,8 @@ class Translator:
                                  max_tokens=self.model_config.max_input_tokens,
                                  prompt_overhead=prompt_overhead)
         chunks = [chunk_sentences for chunk_sentences, _ in chunks]
-        outputs = self.translate(['\n'.join(chunk) for chunk in chunks], src_lang, tgt_lang, references, latin_script)
+        outputs = self.translate(['\n'.join(chunk) for chunk in chunks], src_lang, tgt_lang, references, latin_script,
+                                 avoid_copies=avoid_copies)
 
         translations = []
         for chunk, output in zip(chunks, outputs):
@@ -371,6 +410,8 @@ class Translator:
 
         to_translate = [sentence for normalized, _, _ in segmented for sentence in normalized if sentence.strip()]
         latin_script = request.tgt.split('_')[0] in self.model_config.latin_script_targets
+        # a translation into the same language (or a variant of it) may legitimately equal its source
+        avoid_copies = self.model_config.copy_guard and request.src.split('_')[0] != request.tgt.split('_')[0]
         if not to_translate:
             translated = []
         elif incremental:
@@ -380,11 +421,13 @@ class Translator:
             for normalized, _, _ in segmented:
                 count = sum(1 for sentence in normalized if sentence.strip())
                 finals += [True] * (count - 1) + [bool(request.final)] if count else []
-            translated = self.translate(to_translate, src_lang, tgt_lang, None, latin_script, finals)
+            translated = self.translate(to_translate, src_lang, tgt_lang, None, latin_script, finals, avoid_copies)
         elif self.model_config.translation_unit == 'chunk':
-            translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references, latin_script)
+            translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references, latin_script,
+                                               avoid_copies)
         else:
-            translated = self.translate(to_translate, src_lang, tgt_lang, references, latin_script)
+            translated = self.translate(to_translate, src_lang, tgt_lang, references, latin_script,
+                                        avoid_copies=avoid_copies)
 
         if latin_script:
             wrong = [(source, output) for source, output in zip(to_translate, translated) if cyrillic_output(output)]

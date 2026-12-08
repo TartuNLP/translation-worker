@@ -6,6 +6,7 @@ import unittest
 from nmt_worker import Translator, read_model_config
 from nmt_worker.prompts import build_incremental_prompt, build_prompt, prepare_references, prompt_text
 from nmt_worker.schemas import Response, Request, Reference
+from nmt_worker.copy_check import source_copy
 from nmt_worker.script_check import cyrillic_output
 
 REFERENCES = [Reference(source="Keegi ei tea, kus ma olen.", target="Niemand weiß, wo ich bin."),
@@ -60,6 +61,32 @@ class ScriptCheck(unittest.TestCase):
         config = read_model_config(os.environ.get('MODEL_CONFIG', 'config/config.yaml'))
         self.assertIn('eng', config.latin_script_targets)
         self.assertNotIn('rus', config.latin_script_targets)
+
+
+class CopyCheck(unittest.TestCase):
+    """
+    Check the detection of translations that only copy the source. Does not load the model.
+    """
+    SOURCE = "Eesti Vabariigi valitsus otsustas eile õhtul, et alates jaanuarist jõustub"
+
+    def test_copy(self):
+        self.assertTrue(source_copy(self.SOURCE, self.SOURCE))
+        self.assertTrue(source_copy(self.SOURCE.upper() + ".", self.SOURCE))  # case and punctuation are ignored
+        self.assertTrue(source_copy("Eesti Vabariigi  valitsus otsustas eile õhtul et alates jaanuarist jõustub",
+                                    self.SOURCE))
+
+    def test_translation(self):
+        self.assertFalse(source_copy("The Government of the Republic of Estonia decided last night", self.SOURCE))
+        self.assertFalse(source_copy("Eesti Vabariigi valitsus otsustas eile õhtul, et", self.SOURCE))  # part of it
+
+    def test_short_source(self):
+        # names, numbers and short phrases are often the same in both languages
+        self.assertFalse(source_copy("Tartu Ülikool", "Tartu Ülikool"))
+        self.assertFalse(source_copy("2024–2025: 15 %", "2024–2025: 15 %"))
+
+    def test_config(self):
+        config = read_model_config(os.environ.get('MODEL_CONFIG', 'config/config.yaml'))
+        self.assertTrue(config.copy_guard)
 
 
 class Apertus(unittest.TestCase):
@@ -142,6 +169,17 @@ class Apertus(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertNotIn("SPECIAL", response.result)
             self.assertIn(". ", response.result)  # the complete first sentence keeps its period
+
+    def test_no_source_copy(self):
+        """
+        Check that an unfinished incremental input is translated, not copied. With the apertus-v2 model and beam search,
+        this input came back as a copy of itself before the copy guard.
+        """
+        text = ("Eesti Vabariigi valitsus otsustas eile õhtul toimunud erakorralisel istungil, et alates järgmise aasta "
+                "jaanuarist jõustub")
+        response = self.translator.process_request(Request(text=text, src="est", tgt="eng", incremental=True))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(source_copy(response.result, text), response.result)
 
     def test_cyrillic_output(self):
         """

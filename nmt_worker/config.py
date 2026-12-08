@@ -70,6 +70,9 @@ class ModelConfig(BaseModel):
     loop_min_copies: int = 3   # a block of 2+ tokens is a loop at this many back-to-back copies...
     loop_min_span: int = 16    # ...spanning at least this many tokens
     loop_max_run: int = 8      # a single token is a loop at this many in a row
+    # Beam search only: drop finished beams that only copy the source (see copy_check.source_copy), unless the target
+    # is the source language; if every finished beam is a copy, the best copy is returned
+    copy_guard: bool = False
     max_new_tokens: int = 1024
     # Target languages written in Latin script: beam search leaves out finished beams in Cyrillic script, and a request
     # into one of them fails (status 500) if any translated sentence is still in Cyrillic script. A code also covers
