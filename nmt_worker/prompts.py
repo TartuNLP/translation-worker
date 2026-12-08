@@ -53,6 +53,17 @@ def reference_example(config: ModelConfig, number: int, reference: Reference, sr
                          source=[(reference.source, True)], target=[(reference.target, True)])
 
 
+def build_incremental_prompt(config: ModelConfig, text: str, src_lang: str, tgt_lang: str, final: bool) -> PromptParts:
+    """
+    The prompt for translating a sentence incrementally: the text so far, marked as unfinished (more will follow) or as
+    complete. The model translates the text so far and ends its answer with a marker of its own, which only mirrors the
+    input marker and is dropped as a special token when decoding.
+    """
+    marker = config.incremental_final_marker if final else config.incremental_partial_marker
+    return fill_template(config.incremental_prompt_template, src_lang=src_lang, tgt_lang=tgt_lang, marker=marker,
+                         text=[(text, True)])
+
+
 def build_prompt(config: ModelConfig, text: str, src_lang: str, tgt_lang: str,
                  references: Optional[List[Reference]] = None) -> PromptParts:
     """
