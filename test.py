@@ -4,14 +4,15 @@ import os
 import unittest
 
 from nmt_worker import Translator, read_model_config
-from nmt_worker.prompts import build_incremental_prompt, build_prompt, prepare_references, prompt_text
-from nmt_worker.schemas import Response, Request, Reference
+from nmt_worker.prompts import build_incremental_prompt, build_prompt, prepare_references, prepare_terms, prompt_text
+from nmt_worker.schemas import Response, Request, Reference, Term
 from nmt_worker.copy_check import source_copy
 from nmt_worker.script_check import cyrillic_output
 
 REFERENCES = [Reference(source="Keegi ei tea, kus ma olen.", target="Niemand weiß, wo ich bin."),
               Reference(source="- Muidugi mitte, ma olen pime.", target="- Nein, ich bin blind."),
               Reference(source="Me ei pea sellised olema.", target="Wir müssen nie so sein.")]
+TERMS = [Term(source="nõukogu", target="Rat"), Term(source="protokoll", target="Protokoll")]
 
 
 class Prompts(unittest.TestCase):
@@ -33,6 +34,14 @@ class Prompts(unittest.TestCase):
             "Estonian: - Muidugi mitte, ma olen pime. German: - Nein, ich bin blind. -Example 3 Estonian: Me ei pea "
             "sellised olema. German: Wir müssen nie so sein. Now translate Estonian text:\n\n"
             "Ma ei muretse, kus ma olen või kuidas ma sinna sattusin.<|user_end|>", prompt)
+
+    def test_terminology_prompt(self):
+        prompt = prompt_text(build_prompt(self.config, "Nõukogu kinnitas protokolli.", "Estonian", "German",
+                                          terms=prepare_terms(TERMS)))
+        self.assertIn(
+            "<|user_start|>Translate from Estonian to German using the terminology list provided. Terminology list: "
+            "nõukogu — Rat, protokoll — Protokoll. Now translate Estonian.: Nõukogu kinnitas protokolli.<|user_end|>",
+            prompt)
 
     def test_incremental_prompt(self):
         prompt = prompt_text(build_incremental_prompt(self.config, "(2) Vabadusristi", "Estonian", "English", False))
@@ -146,6 +155,18 @@ class Apertus(unittest.TestCase):
         response = self.translator.process_request(request)
         self.assertIsInstance(response.result, str)
         self.assertTrue(response.result.strip())
+
+    def test_terminology(self):
+        """
+        Check that a request with a terminology list is translated with the given terms.
+        """
+        request = Request(text="Nõukogu kinnitas eelmise koosoleku protokolli.",
+                          src="est",
+                          tgt="ger",
+                          terminology=TERMS)
+        response = self.translator.process_request(request)
+        self.assertIn("Rat", response.result)
+        self.assertIn("Protokoll", response.result)
 
     def test_use_references_without_references(self):
         """

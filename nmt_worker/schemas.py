@@ -26,6 +26,14 @@ class Reference(BaseModel):
     target: str
 
 
+class Term(BaseModel):
+    """
+    A terminology list entry: a term in the input language and the translation to use in the target language.
+    """
+    source: str
+    target: str
+
+
 class Request(BaseModel):
     """
     A class that can be used to store NMT requests
@@ -38,6 +46,7 @@ class Request(BaseModel):
     input_type: Optional[InputType] = None
     references: Optional[List[Reference]] = None
     use_references: Optional[bool] = None
+    terminology: Optional[List[Term]] = None
     # incremental translation: the text is a stream's text so far, and its last sentence is unfinished unless final
     incremental: Optional[bool] = None
     final: Optional[bool] = None

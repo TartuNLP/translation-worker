@@ -20,6 +20,15 @@ model:
   reference_prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate from {src_lang} to {tgt_lang}, using provided relevant reference examples. Reference examples:{examples} Now translate {src_lang} text:\n\n{text}<|user_end|><|assistant_start|>"
   reference_example_template: " -Example {number} {src_lang}: {source} {tgt_lang}: {target}"
 
+  # Prompt for requests with a terminology list: {terms} is filled with terminology_term_template for each term,
+  # joined with terminology_separator. The whole list is included in the prompt of every segment, as many terms as fit
+  # into max_model_len. Without these two templates, terminology is ignored. The instruction is the trainer's, e.g.
+  # "Translate from Estonian to German using the terminology list provided. Terminology list: nõukogu — Rat,
+  # protokoll — Protokoll. Now translate Estonian.".
+  terminology_prompt_template: "<|system_start|>You are SuurTõlk, the best Estonian-centric language model tailored for a number of conditional text generation tasks.<|system_end|><|developer_start|>Deliberation: disabled\nTool Capabilities: disabled<|developer_end|><|user_start|>Translate from {src_lang} to {tgt_lang} using the terminology list provided. Terminology list: {terms}. Now translate {src_lang}.: {text}<|user_end|><|assistant_start|>"
+  terminology_term_template: "{source} — {target}"
+  terminology_separator: ", "
+
   # Prompt for incremental (simultaneous) translation of a growing text, e.g. live speech: a request with
   # incremental: true carries the text so far and gets its translation so far, which a later request may revise.
   # {marker} is incremental_final_marker for complete sentences and incremental_partial_marker for the last sentence

@@ -48,6 +48,13 @@ class ModelConfig(BaseModel):
     reference_prompt_template: Optional[str] = None
     # One reference example, with {number} (1, 2, ...), {src_lang}, {tgt_lang}, {source} and {target} placeholders
     reference_example_template: Optional[str] = None
+    # Prompt for translating with a terminology list, with {src_lang}, {tgt_lang}, {terms} and {text} placeholders.
+    # {terms} is filled with terminology_term_template once per term, joined with terminology_separator. Without these
+    # two templates, requests with terminology are translated with prompt_template.
+    terminology_prompt_template: Optional[str] = None
+    # One term of the list, with {source} and {target} placeholders (and optionally {src_lang} and {tgt_lang})
+    terminology_term_template: Optional[str] = None
+    terminology_separator: str = ', '
     # Prompt for incremental translation (requests with incremental: true), with {src_lang}, {tgt_lang}, {marker} and
     # {text} placeholders. {marker} is incremental_partial_marker for an unfinished sentence and
     # incremental_final_marker for a complete one; both must be special tokens of the tokenizer. Without these three,
@@ -98,6 +105,15 @@ class ModelConfig(BaseModel):
                 ('reference_prompt_template', self.reference_prompt_template, {'src_lang', 'tgt_lang'},
                  {'examples', 'text'}),
                 ('reference_example_template', self.reference_example_template, {'number', 'src_lang', 'tgt_lang'},
+                 {'source', 'target'}),
+            ]
+        if (self.terminology_prompt_template is None) != (self.terminology_term_template is None):
+            raise ValueError("terminology_prompt_template and terminology_term_template must be set together")
+        if self.terminology_prompt_template is not None:
+            templates += [
+                ('terminology_prompt_template', self.terminology_prompt_template, {'src_lang', 'tgt_lang'},
+                 {'terms', 'text'}),
+                ('terminology_term_template', self.terminology_term_template, {'src_lang', 'tgt_lang'},
                  {'source', 'target'}),
             ]
         incremental = (self.incremental_prompt_template, self.incremental_partial_marker, self.incremental_final_marker)

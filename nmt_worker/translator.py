@@ -9,11 +9,11 @@ from vllm.entrypoints.generate.beam_search.utils import BeamSearchInstance, crea
 from vllm.inputs import TokensPrompt
 
 from .config import ModelConfig
-from .schemas import Response, Request, Reference
+from .schemas import Response, Request, Reference, Term
 from .tag_utils import preprocess_tags, postprocess_tags
 from .normalization import normalize
-from .prompts import (PromptParts, build_incremental_prompt, build_prompt, prepare_references, prompt_text,
-                      reference_example)
+from .prompts import (PromptParts, build_incremental_prompt, build_prompt, prepare_references, prepare_terms,
+                      prompt_text, reference_example, terminology_term)
 from .copy_check import source_copy
 from .script_check import cyrillic_output
 from .tokenization import sentence_tokenize, chunk_by_tokens
@@ -55,7 +55,7 @@ class Translator:
 
     def _encode_prompt(self, parts: PromptParts) -> List[int]:
         """
-        Tokenize the prompt as one string, as in training. If the request text (the input or the references) contains
+        Tokenize the prompt as one string, as in training. If the request text (the input, references or terms) contains
         special token strings, the prompt is tokenized in parts and the request text with special tokens split, so that
         it cannot e.g. end the user turn.
         """
@@ -69,33 +69,42 @@ class Translator:
                                         split_special_tokens=is_request_text)["input_ids"]
         return input_ids
 
-    def _example_lengths(self, references: Optional[List[Reference]], src_lang: str, tgt_lang: str) -> List[int]:
-        """The approximate number of tokens that each reference adds to the prompt."""
-        return [len(self.tokenizer(prompt_text(reference_example(self.model_config, number, reference, src_lang,
-                                                                  tgt_lang)),
-                                   add_special_tokens=False)["input_ids"])
-                for number, reference in enumerate(references or [], 1)]
+    def _example_lengths(self, references: Optional[List[Reference]], src_lang: str, tgt_lang: str,
+                         terms: Optional[List[Term]] = None) -> List[int]:
+        """
+        The approximate number of tokens that each reference adds to the prompt, or with terms, each term (with the
+        separator before it). Only one of them is used in a prompt, terms first (see build_prompt).
+        """
+        if terms:
+            parts = [[(self.model_config.terminology_separator, False)] +
+                     terminology_term(self.model_config, term, src_lang, tgt_lang) for term in terms]
+        else:
+            parts = [reference_example(self.model_config, number, reference, src_lang, tgt_lang)
+                     for number, reference in enumerate(references or [], 1)]
+        return [len(self.tokenizer(prompt_text(item), add_special_tokens=False)["input_ids"]) for item in parts]
 
     def _fit_prompt(self, text: str, src_lang: str, tgt_lang: str, references: Optional[List[Reference]],
-                    example_lengths: List[int], max_tokens: int) -> List[int]:
+                    example_lengths: List[int], max_tokens: int, terms: Optional[List[Term]] = None) -> List[int]:
         """
-        Encode the prompt with as many of the references as fit into max_model_len together with max_tokens of output.
-        The last references are left out first; without any, the prompt without references is used.
+        Encode the prompt with as many of the references (or terms) as fit into max_model_len together with max_tokens
+        of output. The last ones are left out first; without any, the plain prompt is used.
         """
         budget = self.model_config.max_model_len - max_tokens
-        count = len(references or [])
+        items, kind = (terms, "terms") if terms else (references, "references")
+        count = len(items or [])
         while True:
+            kept = items[:count] if count else None
             prompt = self._encode_prompt(build_prompt(self.model_config, text, src_lang, tgt_lang,
-                                                      references[:count] if count else None))
+                                                      None if terms else kept, kept if terms else None))
             excess = len(prompt) - budget
             if excess <= 0 or count == 0:
                 break
-            # leave out references that add up to the excess, then check again as the lengths are approximate
+            # leave out references or terms that add up to the excess, then check again as the lengths are approximate
             while count > 0 and excess > 0:
                 count -= 1
                 excess -= example_lengths[count]
-        if references and count < len(references):
-            logger.warning(f"Only {count} of {len(references)} references fit into the prompt of a segment")
+        if items and count < len(items):
+            logger.warning(f"Only {count} of {len(items)} {kind} fit into the prompt of a segment")
         return prompt
 
     def _source_repetition(self, text: str, text_ids: List[int]) -> Tuple[int, bool]:
@@ -295,15 +304,17 @@ class Translator:
 
     def translate(self, texts: List[str], src_lang: str, tgt_lang: str,
                   references: Optional[List[Reference]] = None, latin_script: bool = False,
-                  finals: Optional[List[bool]] = None, avoid_copies: bool = False) -> List[str]:
+                  finals: Optional[List[bool]] = None, avoid_copies: bool = False,
+                  terms: Optional[List[Term]] = None) -> List[str]:
         """
-        Translate a list of segments, the prompts are tokenized the same way as in training. The references, if any,
-        are included in the prompt of every segment. With latin_script, beam search prefers non-Cyrillic beams.
-        With finals, the segments are translated incrementally (incremental_prompt_template, without references):
-        finals[i] tells whether segment i is complete or still unfinished. With avoid_copies, beam search drops
+        Translate a list of segments, the prompts are tokenized the same way as in training. The terms (a terminology
+        list) or else the references, if any, are included in the prompt of every segment. With latin_script, beam
+        search prefers non-Cyrillic beams.
+        With finals, the segments are translated incrementally (incremental_prompt_template, without references or
+        terms): finals[i] tells whether segment i is complete or still unfinished. With avoid_copies, beam search drops
         finished beams that only copy their segment (see _prune_copies).
         """
-        example_lengths = self._example_lengths(references, src_lang, tgt_lang)
+        example_lengths = self._example_lengths(references, src_lang, tgt_lang, terms)
         prompts, max_tokens, source_repetition = [], [], []
         for i, text in enumerate(texts):
             text_ids = self.tokenizer(text, add_special_tokens=False)["input_ids"]
@@ -313,7 +324,7 @@ class Translator:
                                                                             tgt_lang, finals[i])))
             else:
                 prompts.append(self._fit_prompt(text.strip(), src_lang, tgt_lang, references, example_lengths,
-                                                max_tokens[-1]))
+                                                max_tokens[-1], terms))
             if self.model_config.loop_guard:
                 source_repetition.append(self._source_repetition(text, text_ids))
 
@@ -332,19 +343,20 @@ class Translator:
 
     def translate_chunks(self, sentences: List[str], src_lang: str, tgt_lang: str,
                          references: Optional[List[Reference]] = None, latin_script: bool = False,
-                         avoid_copies: bool = False) -> List[str]:
+                         avoid_copies: bool = False, terms: Optional[List[Term]] = None) -> List[str]:
         """
         Translate consecutive sentences together, one sentence per line, to give the model more context.
         If the output line count does not match, the missing lines are left empty.
         """
-        # the references count towards max_input_tokens, so they make the chunks smaller
-        prompt_overhead = self.model_config.prompt_overhead + sum(self._example_lengths(references, src_lang, tgt_lang))
+        # the references or terms count towards max_input_tokens, so they make the chunks smaller
+        prompt_overhead = self.model_config.prompt_overhead + sum(self._example_lengths(references, src_lang, tgt_lang,
+                                                                                        terms))
         chunks = chunk_by_tokens(sentences, [''] * (len(sentences) + 1), self.tokenizer,
                                  max_tokens=self.model_config.max_input_tokens,
                                  prompt_overhead=prompt_overhead)
         chunks = [chunk_sentences for chunk_sentences, _ in chunks]
         outputs = self.translate(['\n'.join(chunk) for chunk in chunks], src_lang, tgt_lang, references, latin_script,
-                                 avoid_copies=avoid_copies)
+                                 avoid_copies=avoid_copies, terms=terms)
 
         translations = []
         for chunk, output in zip(chunks, outputs):
@@ -369,6 +381,16 @@ class Translator:
             return None
         return references
 
+    def _terminology(self, request: Request) -> Optional[List[Term]]:
+        """The terms to translate the request with, or None to translate without a terminology list."""
+        terms = prepare_terms(request.terminology or [])
+        if not terms:
+            return None
+        if self.model_config.terminology_prompt_template is None:
+            logger.warning("No terminology_prompt_template is configured, translating without the terminology list")
+            return None
+        return terms
+
     def _incremental(self, request: Request) -> bool:
         """Whether to translate the request incrementally."""
         if not request.incremental:
@@ -387,6 +409,7 @@ class Translator:
                     f"domain: {request.domain}, "
                     f"use references: {request.use_references}, "
                     f"references: {len(request.references or [])}, "
+                    f"terms: {len(request.terminology or [])}, "
                     f"incremental: {request.incremental}, "
                     f"final: {request.final}}}")
 
@@ -394,8 +417,13 @@ class Translator:
         tgt_lang = self.model_config.language_codes[request.tgt]
         incremental = self._incremental(request)
         references = self._references(request)
-        if incremental and references:
-            logger.warning("References are not supported in incremental translation, translating without them")
+        terms = self._terminology(request)
+        if incremental and (references or terms):
+            logger.warning("References and terminology are not supported in incremental translation, translating "
+                           "without them")
+            references = terms = None
+        if references and terms:
+            logger.warning("References and terminology cannot be used together, translating with the terminology only")
             references = None
         inputs = [request.text] if isinstance(request.text, str) else request.text
 
@@ -424,10 +452,10 @@ class Translator:
             translated = self.translate(to_translate, src_lang, tgt_lang, None, latin_script, finals, avoid_copies)
         elif self.model_config.translation_unit == 'chunk':
             translated = self.translate_chunks(to_translate, src_lang, tgt_lang, references, latin_script,
-                                               avoid_copies)
+                                               avoid_copies, terms)
         else:
             translated = self.translate(to_translate, src_lang, tgt_lang, references, latin_script,
-                                        avoid_copies=avoid_copies)
+                                        avoid_copies=avoid_copies, terms=terms)
 
         if latin_script:
             wrong = [(source, output) for source, output in zip(to_translate, translated) if cyrillic_output(output)]
